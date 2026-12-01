@@ -1,4 +1,5 @@
-require('dotenv').config();
+const path = require('path');
+require('dotenv').config({ path: path.resolve(__dirname, '..', '..', '.env') });
 
 function int(value, fallback) {
   const n = Number.parseInt(value, 10);
@@ -31,6 +32,7 @@ function nodeConfig(n) {
 
 module.exports = {
   port: int(process.env.PORT, 3000),
+  apiPort: int(process.env.API_PORT, 3001),
   table,
   timeoutMs: int(process.env.NODE_TIMEOUT_MS, 3000),
   nodes: [nodeConfig(1), nodeConfig(2), nodeConfig(3)],
