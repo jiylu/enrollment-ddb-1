@@ -1,11 +1,22 @@
 const express = require('express');
 const config = require('./config');
 const nodes = require('./nodes');
-const { apiRoutes } = require('./routes');
-const { handleApiError } = require('./handlers');
+const routes = require('./routes');
+const { handleError } = require('./handlers');
 
 function alwaysJson() {
   return true;
+}
+
+function allowCors(req, res, next) {
+  res.set('Access-Control-Allow-Origin', '*');
+  res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.set('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') {
+    res.sendStatus(204);
+    return;
+  }
+  next();
 }
 
 function createApp(db) {
@@ -13,10 +24,11 @@ function createApp(db) {
   app.disable('x-powered-by');
   app.locals.db = db || nodes;
 
+  app.use(allowCors);
   // Accept JSON bodies regardless of Content-Type to match Go's json.NewDecoder behavior.
   app.use(express.json({ type: alwaysJson }));
-  app.use(apiRoutes);
-  app.use(handleApiError);
+  app.use(routes);
+  app.use(handleError);
 
   return app;
 }
@@ -34,8 +46,8 @@ async function logNodeStatus() {
 
 if (require.main === module) {
   const app = createApp();
-  const server = app.listen(config.apiPort, () => {
-    console.log(`API listening on http://localhost:${config.apiPort}`);
+  const server = app.listen(config.port, () => {
+    console.log(`API listening on http://localhost:${config.port}`);
     logNodeStatus();
   });
 

@@ -3,13 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "description": "Status dashboard for a three-node distributed course-enlistment database",
-  "main": "src/api/dashboard-server.js",
+  "main": "api/server.js",
   "type": "commonjs",
   "scripts": {
-    "start": "node src/api/dashboard-server.js",
-    "dev": "node --watch src/api/dashboard-server.js",
-    "api": "node src/api/server.js",
-    "api:dev": "node --watch src/api/server.js",
+    "api": "node api/server.js",
+    "api:dev": "node --watch api/server.js",
+    "web": "node web/server.js",
+    "web:dev": "node --watch web/server.js",
     "test": "node --test"
   },
   "engines": {

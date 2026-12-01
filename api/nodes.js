@@ -95,6 +95,27 @@ function insertSection(nodeId, section) {
   return query(nodeId, sql, values);
 }
 
+async function updateSection(nodeId, id, section) {
+  const sql = `UPDATE \`${config.table}\` SET course_title = ?, section = ?, room = ?, schedule = ?, enlisted = ?, capacity = ? WHERE id = ?`;
+  const values = [
+    section.course_title,
+    section.section,
+    section.room,
+    section.schedule,
+    section.enlisted,
+    section.capacity,
+    id,
+  ];
+  const result = await query(nodeId, sql, values);
+  return result.affectedRows;
+}
+
+async function deleteSection(nodeId, id) {
+  const sql = `DELETE FROM \`${config.table}\` WHERE id = ?`;
+  const result = await query(nodeId, sql, [id]);
+  return result.affectedRows;
+}
+
 async function closeAll() {
   const closing = [];
   for (const pool of pools.values()) {
@@ -103,4 +124,11 @@ async function closeAll() {
   await Promise.allSettled(closing);
 }
 
-module.exports = { pingAll, readSections, insertSection, closeAll };
+module.exports = {
+  pingAll,
+  readSections,
+  insertSection,
+  updateSection,
+  deleteSection,
+  closeAll,
+};
