@@ -8,9 +8,10 @@
   "scripts": {
     "api": "node api/server.js",
     "api:dev": "node --watch api/server.js",
-    "web": "node web/server.js",
-    "web:dev": "node --watch web/server.js",
-    "test": "node --test"
+    "web": "npm --prefix web run dev",
+    "web:build": "npm --prefix web run build",
+    "web:preview": "npm --prefix web run preview",
+    "test": "node --test api/server.test.js"
   },
   "engines": {
     "node": ">=18"
