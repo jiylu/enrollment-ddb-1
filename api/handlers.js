@@ -257,6 +257,43 @@ async function deleteSection(req, res, next) {
   }
 }
 
+function adjustEnlistment(change) {
+  return async (req, res) => {
+    const id = parseId(req.params.id);
+    if (id.error || id.value > 0xffffffff) {
+      return res.status(400).json({ error: 'invalid section id' });
+    }
+
+    const body = req.body ?? {};
+    const { isolationLevel = 'REPEATABLE READ' } = body;
+    if (Array.isArray(body) || !nodes.ISOLATION_LEVELS.includes(isolationLevel)) {
+      return res.status(400).json({
+        error: 'invalid isolation level',
+        supportedLevels: nodes.ISOLATION_LEVELS,
+      });
+    }
+
+    try {
+      const result = await getDb(req).adjustEnlistment(id.value, change, isolationLevel);
+      const response = { ...result, id: id.value, nodeId: 1, isolationLevel };
+      if (result.status === 'not_found') {
+        return res.status(404).json({ ...response, error: 'section not found' });
+      }
+      if (result.status === 'full' || result.status === 'empty') {
+        const error = result.status === 'full' ? 'section is full' : 'no students to withdraw';
+        return res.status(409).json({ ...response, error });
+      }
+      return res.status(200).json(response);
+    } catch (err) {
+      if (err.code === 'ER_LOCK_DEADLOCK' || err.code === 'ER_LOCK_WAIT_TIMEOUT') {
+        return res.status(503).json({ error: 'section is busy, try again' });
+      }
+      console.error(err);
+      return res.status(500).json({ error: 'could not confirm the seat change, check the section count before retrying' });
+    }
+  };
+}
+
 function methodNotAllowed(req, res) {
   res.status(405).type('text/plain').send('method not allowed');
 }
@@ -283,6 +320,7 @@ module.exports = {
   createSection,
   updateSection,
   deleteSection,
+  adjustEnlistment,
   methodNotAllowed,
   handleError,
 };

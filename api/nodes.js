@@ -1,6 +1,13 @@
 const mysql = require('mysql2/promise');
 const config = require('./config');
 
+const ISOLATION_LEVELS = Object.freeze([
+  'READ UNCOMMITTED',
+  'READ COMMITTED',
+  'REPEATABLE READ',
+  'SERIALIZABLE',
+]);
+
 // One connection pool per node.
 const pools = new Map();
 for (const node of config.nodes) {
@@ -116,6 +123,62 @@ async function deleteSection(nodeId, id) {
   return result.affectedRows;
 }
 
+async function adjustEnlistment(id, change, isolationLevel) {
+  if (!ISOLATION_LEVELS.includes(isolationLevel)) {
+    throw new RangeError('Unsupported transaction isolation level');
+  }
+
+  const connection = await pools.get(1).getConnection();
+  let started = false;
+  let reusable = false;
+
+  try {
+    // This setting applies to the next transaction on this connection only.
+    await connection.query(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
+    await connection.beginTransaction();
+    started = true;
+
+    const [[section]] = await connection.execute(
+      `SELECT enlisted, capacity FROM \`${config.table}\` WHERE id = ? FOR UPDATE`,
+      [id],
+    );
+    if (!section) {
+      await connection.rollback();
+      reusable = true;
+      return { status: 'not_found' };
+    }
+
+    const { enlisted, capacity } = section;
+    const nextCount = enlisted + change;
+    if (nextCount < 0 || nextCount > capacity) {
+      await connection.rollback();
+      reusable = true;
+      return { status: nextCount < 0 ? 'empty' : 'full', enlisted, capacity };
+    }
+
+    await connection.execute(
+      `UPDATE \`${config.table}\` SET enlisted = ? WHERE id = ?`,
+      [nextCount, id],
+    );
+    await connection.commit();
+    reusable = true;
+    return { status: change > 0 ? 'enlisted' : 'withdrawn', enlisted: nextCount, capacity };
+  } catch (err) {
+    if (started) {
+      try {
+        await connection.rollback();
+        reusable = true;
+      } catch {
+        // An uncertain transaction must not be returned to the pool.
+      }
+    }
+    throw err;
+  } finally {
+    if (reusable) connection.release();
+    else connection.destroy();
+  }
+}
+
 async function closeAll() {
   const closing = [];
   for (const pool of pools.values()) {
@@ -125,10 +188,12 @@ async function closeAll() {
 }
 
 module.exports = {
+  ISOLATION_LEVELS,
   pingAll,
   readSections,
   insertSection,
   updateSection,
   deleteSection,
+  adjustEnlistment,
   closeAll,
 };
