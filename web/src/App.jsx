@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { API_BASE, deleteSection, fetchDashboard } from './api';
+import EnlistmentPanel from './components/EnlistmentPanel';
 import SectionModal from './components/SectionModal';
 
 const REFRESH_MS = 15000;
@@ -99,35 +100,46 @@ export default function App() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingSection, setEditingSection] = useState(null);
 
-  const loadingRef = useRef(false);
+  const loadRef = useRef(null);
   const timerRef = useRef(null);
 
-  const load = useCallback(async () => {
-    if (loadingRef.current) return;
-    loadingRef.current = true;
+  const load = useCallback(() => {
+    if (loadRef.current) return loadRef.current;
     setLoading(true);
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    loadRef.current = (async () => {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
-    try {
-      const result = await fetchDashboard(controller.signal);
-      setData(result);
-      setAlert('');
-    } catch (err) {
-      const reason =
-        err.name === 'AbortError'
-          ? 'The API server took too long to answer.'
-          : `The API server (${API_BASE}) could not be reached.`;
-      setAlert(`${reason} Showing the last data received. Retrying every ${REFRESH_MS / 1000} seconds.`);
-    } finally {
-      clearTimeout(timeout);
-      loadingRef.current = false;
-      setLoading(false);
-      clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(load, REFRESH_MS);
-    }
+      try {
+        const result = await fetchDashboard(controller.signal);
+        setData(result);
+        setAlert('');
+        return result;
+      } catch (err) {
+        const reason =
+          err.name === 'AbortError'
+            ? 'The API server took too long to answer.'
+            : `The API server (${API_BASE}) could not be reached.`;
+        setAlert(`${reason} Showing the last data received. Retrying every ${REFRESH_MS / 1000} seconds.`);
+        return null;
+      } finally {
+        clearTimeout(timeout);
+        loadRef.current = null;
+        setLoading(false);
+        clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(load, REFRESH_MS);
+      }
+    })();
+
+    return loadRef.current;
   }, []);
+
+  async function refreshAfterEnlistment() {
+    // A dashboard request that started before the writes might return the old count.
+    await loadRef.current;
+    return load();
+  }
 
   useEffect(() => {
     load();
@@ -400,6 +412,12 @@ export default function App() {
             </p>
           )}
         </section>
+
+        <EnlistmentPanel
+          sections={sections}
+          node1Available={data ? data.source.nodes.includes(1) : null}
+          onRefresh={refreshAfterEnlistment}
+        />
 
         {/* Course sections table */}
         <section

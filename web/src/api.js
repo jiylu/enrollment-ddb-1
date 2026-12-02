@@ -47,3 +47,13 @@ export async function deleteSection(id) {
   }
   return text;
 }
+
+export async function changeEnlistment(id, action, isolationLevel) {
+  const res = await fetch(`${API_BASE}/sections/${id}/${action}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ isolationLevel }),
+  });
+  const body = await res.json().catch(() => ({}));
+  return { ok: res.ok, code: res.status, status: body.status, error: body.error };
+}
