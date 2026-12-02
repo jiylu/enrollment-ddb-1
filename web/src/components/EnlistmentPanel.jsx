@@ -27,7 +27,7 @@ export default function EnlistmentPanel({ sections, node1Available, onRefresh })
   const [running, setRunning] = useState(false);
   const [run, setRun] = useState(null);
 
-  const eligibleSections = node1Available ? sections : [];
+  const eligibleSections = sections;
   const selected = eligibleSections.find((section) => String(section.id) === sectionId);
 
   async function submit(action, requestCount) {
@@ -40,7 +40,7 @@ export default function EnlistmentPanel({ sections, node1Available, onRefresh })
         Array.from({ length: requestCount }, () => changeEnlistment(selected.id, action, isolationLevel)),
       );
       const dashboard = await onRefresh();
-      const finalSection = dashboard?.source.nodes.includes(1)
+      const finalSection = dashboard
         ? dashboard.sections.find((section) => section.id === selected.id)
         : null;
       setRun({ initial: selected, action, isolationLevel, results, finalSection });
@@ -56,7 +56,11 @@ export default function EnlistmentPanel({ sections, node1Available, onRefresh })
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[#dce2dd] px-4 py-3.5 dark:border-[#2a3430]">
         <h2 id="enlistment-heading" className="text-base font-semibold">Enlistment &amp; Concurrency</h2>
-        <span className={`text-sm ${MUTED}`}>Commits on Node 1 · syncs to fragment</span>
+        <span className={`text-sm ${MUTED}`}>
+          {node1Available === false
+            ? 'Node 1 offline · commits on fragment'
+            : 'Commits on Node 1 · syncs to fragment'}
+        </span>
       </div>
       <div className="space-y-4 p-4">
         <fieldset disabled={running} className="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
@@ -93,9 +97,13 @@ export default function EnlistmentPanel({ sections, node1Available, onRefresh })
             {' · '}{Math.max(0, selected.capacity - selected.enlisted)} open seats
           </p>
         )}
-        {node1Available === false && <p className={`text-sm ${MUTED}`}>Node 1 is unavailable.</p>}
-        {node1Available && eligibleSections.length === 0 && (
-          <p className={`text-sm ${MUTED}`}>Create a course section on Node 1 to get started.</p>
+        {node1Available === false && eligibleSections.length > 0 && (
+          <p className="text-xs font-medium text-[#8a5300] dark:text-[#f0b85c]">
+            Node 1 is offline — enlist/withdraw writes commit on the owning fragment and queue for Node 1 recovery.
+          </p>
+        )}
+        {eligibleSections.length === 0 && (
+          <p className={`text-sm ${MUTED}`}>Create a course section to get started.</p>
         )}
 
         <fieldset disabled={!selected || running} className="flex min-w-0 flex-wrap items-end justify-between gap-x-6 gap-y-3">
@@ -146,7 +154,7 @@ export default function EnlistmentPanel({ sections, node1Available, onRefresh })
                       )}
                       {replication?.status === 'pending' && (
                         <span className="text-xs font-medium text-[#8a5300] dark:text-[#f0b85c]">
-                          Node {replication.targetNode} offline · sync pending
+                          Committed on Node {response.nodeId} · Node {replication.targetNode} sync pending
                         </span>
                       )}
                     </li>
@@ -154,7 +162,9 @@ export default function EnlistmentPanel({ sections, node1Available, onRefresh })
                 })}
               </ol>
               <p className="mt-2 font-semibold tabular-nums">
-                {run.finalSection ? `Final Node 1 count: ${countText(run.finalSection)}` : 'Final Node 1 count unavailable'}
+                {run.finalSection
+                  ? `Final count: ${countText(run.finalSection)}`
+                  : 'Final count unavailable'}
               </p>
             </div>
           )}

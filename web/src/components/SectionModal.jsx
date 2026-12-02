@@ -15,6 +15,7 @@ export default function SectionModal({ open, section, onClose, onSaved }) {
   const [schedule, setSchedule] = useState('');
   const [enlisted, setEnlisted] = useState('0');
   const [capacity, setCapacity] = useState('');
+  const [originNode, setOriginNode] = useState('auto');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -24,6 +25,7 @@ export default function SectionModal({ open, section, onClose, onSaved }) {
 
     if (open) {
       setError('');
+      setOriginNode('auto');
       if (section) {
         setId(String(section.id));
         setSectionCode(section.section);
@@ -99,16 +101,17 @@ export default function SectionModal({ open, section, onClose, onSaved }) {
       payload.id = parsedId;
       payload.enlisted = parsedEnlisted;
     }
+    if (originNode !== 'auto') {
+      payload.originNode = Number(originNode);
+    }
 
     setSaving(true);
     setError('');
     try {
-      if (isEditing) {
-        await updateSection(section.id, payload);
-      } else {
-        await createSection(payload);
-      }
-      onSaved();
+      const message = isEditing
+        ? await updateSection(section.id, payload)
+        : await createSection(payload);
+      onSaved(message);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -262,6 +265,20 @@ export default function SectionModal({ open, section, onClose, onSaved }) {
               />
             </label>
           </div>
+
+          <label className="grid gap-1 text-sm font-semibold">
+            <span>Write node</span>
+            <select
+              value={originNode}
+              onChange={(e) => setOriginNode(e.target.value)}
+              className={INPUT_CLASS}
+            >
+              <option value="auto">Auto (Node 1, fragment fallback)</option>
+              <option value="1">Node 1 (Central)</option>
+              <option value="2">Node 2 (id &lt; 1000)</option>
+              <option value="3">Node 3 (id &gt;= 1000)</option>
+            </select>
+          </label>
         </div>
 
         <div className="flex items-center justify-end gap-3 border-t border-[#dce2dd] px-5 py-4 dark:border-[#2a3430]">

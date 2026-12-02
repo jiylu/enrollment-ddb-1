@@ -1,5 +1,6 @@
 const nodes = require('./nodes');
 const dashboard = require('./dashboard');
+const recovery = require('./recovery');
 
 const REQUIRED_STRINGS = ['course_title', 'section', 'room', 'schedule'];
 
@@ -16,6 +17,24 @@ function parseId(raw) {
     return { error: 'invalid section id' };
   }
   return { value: id };
+}
+
+function parseNodeId(raw) {
+  if (typeof raw !== 'string' || !/^[123]$/.test(raw)) {
+    return { error: 'invalid node id (must be 1, 2, or 3)' };
+  }
+  return { value: Number(raw) };
+}
+
+function parseOriginNode(raw) {
+  if (raw === undefined || raw === null || raw === '' || raw === 'auto') {
+    return { value: null };
+  }
+  const n = Number(raw);
+  if (n === 1 || n === 2 || n === 3) {
+    return { value: n };
+  }
+  return { error: 'originNode must be 1, 2, 3, or "auto"' };
 }
 
 function parseSectionFields(body) {
@@ -94,16 +113,9 @@ function parseSection(body) {
   }
 
   const parsed = parseSectionFields(body);
-  if (parsed.error) {
-    return parsed;
-  }
+  if (parsed.error) return parsed;
 
-  return {
-    value: {
-      id: body.id,
-      ...parsed.value,
-    },
-  };
+  return { value: { id: body.id, ...parsed.value } };
 }
 
 function fragmentForId(id) {
@@ -112,24 +124,52 @@ function fragmentForId(id) {
 }
 
 function getDb(req) {
-  if (req.app && req.app.locals && req.app.locals.db) {
-    return req.app.locals.db;
+  return req.app?.locals?.db || nodes;
+}
+
+function formatWriteMessage(verb, sourceNode, targetNode, replication) {
+  const src = sourceNode || 1;
+  const prep = verb === 'Inserted' ? 'into' : verb === 'Deleted' ? 'from' : 'on';
+  if (replication && replication.status === 'pending') {
+    const reason =
+      replication.error === 'SIMULATED_REPLICATION_FAILURE'
+        ? `replication to Node ${targetNode} failed (sync pending)`
+        : `Node ${targetNode} offline (sync pending)`;
+    return `${verb} on Node ${src}; ${reason}\n`;
   }
-  return nodes;
+  return `${verb} ${prep} Node ${src} and Node ${targetNode}\n`;
+}
+
+function sendWriteResult(res, statusCode, verb, sectionId, result) {
+  const sourceNode = result.sourceNode || 1;
+  const targetNode = result.replication
+    ? result.replication.targetNode
+    : sourceNode === 1
+      ? fragmentForId(sectionId).id
+      : 1;
+  res.status(statusCode).type('text/plain').send(formatWriteMessage(verb, sourceNode, targetNode, result.replication));
+}
+
+function handleWriteError(err, res, next, label) {
+  if (err.statusCode === 400) {
+    res.status(400).type('text/plain').send(err.message);
+    return;
+  }
+  if (err.code === 'SIMULATED_CRASH_BEFORE_COMMIT') {
+    res.status(503).type('text/plain').send(err.message);
+    return;
+  }
+  next(new Error(`${label}: ${err.message}`));
 }
 
 async function getHealth(req, res, next) {
   try {
-    const db = getDb(req);
-    const statuses = await db.pingAll();
-
-    for (const node of statuses) {
-      if (!node.online) {
-        res.status(503).type('text/plain').send(`unhealthy: node${node.id} down: ${node.error}`);
-        return;
-      }
+    const statuses = await getDb(req).pingAll();
+    const offline = statuses.find((node) => !node.online);
+    if (offline) {
+      res.status(503).type('text/plain').send(`unhealthy: node${offline.id} down: ${offline.error}`);
+      return;
     }
-
     res.status(200).type('text/plain').send('healthy');
   } catch (err) {
     next(err);
@@ -138,10 +178,8 @@ async function getHealth(req, res, next) {
 
 async function getReplication(req, res, next) {
   try {
-    const db = getDb(req);
     res.set('Cache-Control', 'no-store');
-    const report = await dashboard.getReplication(db);
-    res.json(report);
+    res.json(await dashboard.getReplication(getDb(req)));
   } catch (err) {
     next(err);
   }
@@ -149,10 +187,8 @@ async function getReplication(req, res, next) {
 
 async function getDashboard(req, res, next) {
   try {
-    const db = getDb(req);
     res.set('Cache-Control', 'no-store');
-    const data = await dashboard.getDashboard(db);
-    res.json(data);
+    res.json(await dashboard.getDashboard(getDb(req)));
   } catch (err) {
     next(err);
   }
@@ -160,122 +196,91 @@ async function getDashboard(req, res, next) {
 
 async function getSections(req, res, next) {
   try {
-    const db = getDb(req);
     res.set('Cache-Control', 'no-store');
-    const rows = await dashboard.getSectionsWithNodes(db);
-    res.json(rows);
+    res.json(await dashboard.getSectionsWithNodes(getDb(req)));
   } catch (err) {
     next(err);
   }
-}
-
-function formatWriteMessage(verb, targetNode, replication) {
-  const prep = verb === 'Inserted' ? 'into' : verb === 'Deleted' ? 'from' : 'on';
-  if (replication && replication.status === 'pending') {
-    return `${verb} on Node 1; Node ${targetNode} offline (sync pending)\n`;
-  }
-  return `${verb} ${prep} Node 1 and Node ${targetNode}\n`;
 }
 
 async function createSection(req, res, next) {
-  try {
-    const parsed = parseSection(req.body);
-    if (parsed.error) {
-      res.status(400).type('text/plain').send(parsed.error);
-      return;
-    }
+  const parsed = parseSection(req.body);
+  if (parsed.error) return res.status(400).type('text/plain').send(parsed.error);
 
+  const origin = parseOriginNode(req.body.originNode);
+  if (origin.error) return res.status(400).type('text/plain').send(origin.error);
+
+  try {
     const db = getDb(req);
     const section = parsed.value;
-    let result;
-    try {
-      result = await db.createSection(section);
-    } catch (err) {
-      throw new Error(`node1 insert failed: ${err.message}`);
-    }
+    const result =
+      origin.value !== null
+        ? await db.createSection(section, { originNode: origin.value })
+        : await db.createSection(section);
 
     if (result.status === 'duplicate') {
-      res.status(409).type('text/plain').send(`section id ${section.id} already exists`);
-      return;
+      return res.status(409).type('text/plain').send(`section id ${section.id} already exists`);
     }
-
-    const targetNode = result.replication ? result.replication.targetNode : fragmentForId(section.id).id;
-    res.status(201).type('text/plain').send(formatWriteMessage('Inserted', targetNode, result.replication));
+    return sendWriteResult(res, 201, 'Inserted', section.id, result);
   } catch (err) {
-    next(err);
+    return handleWriteError(err, res, next, 'node1 insert failed');
   }
 }
 
 async function updateSection(req, res, next) {
+  const idResult = parseId(req.params.id);
+  if (idResult.error) return res.status(400).type('text/plain').send(idResult.error);
+
+  const parsed = parseSectionUpdate(req.body);
+  if (parsed.error) return res.status(400).type('text/plain').send(parsed.error);
+
+  const origin = parseOriginNode(req.body.originNode);
+  if (origin.error) return res.status(400).type('text/plain').send(origin.error);
+
   try {
-    const idResult = parseId(req.params.id);
-    if (idResult.error) {
-      res.status(400).type('text/plain').send(idResult.error);
-      return;
-    }
-
-    const parsed = parseSectionUpdate(req.body);
-    if (parsed.error) {
-      res.status(400).type('text/plain').send(parsed.error);
-      return;
-    }
-
     const db = getDb(req);
     const id = idResult.value;
-    const fields = parsed.value;
-    let result;
-    try {
-      result = await db.updateSection(id, fields);
-    } catch (err) {
-      throw new Error(`node1 update failed: ${err.message}`);
-    }
+    const result =
+      origin.value !== null
+        ? await db.updateSection(id, parsed.value, { originNode: origin.value })
+        : await db.updateSection(id, parsed.value);
 
     if (result.status === 'not_found') {
-      res.status(404).type('text/plain').send(`section ${id} not found`);
-      return;
+      return res.status(404).type('text/plain').send(`section ${id} not found`);
     }
-
     if (result.status === 'capacity_below_enlisted') {
-      res
+      return res
         .status(409)
         .type('text/plain')
         .send(`capacity (${result.capacity}) cannot be less than current enlisted count (${result.enlisted})`);
-      return;
     }
-
-    const targetNode = result.replication ? result.replication.targetNode : fragmentForId(id).id;
-    res.status(200).type('text/plain').send(formatWriteMessage('Updated', targetNode, result.replication));
+    return sendWriteResult(res, 200, 'Updated', id, result);
   } catch (err) {
-    next(err);
+    return handleWriteError(err, res, next, 'node1 update failed');
   }
 }
 
 async function deleteSection(req, res, next) {
-  try {
-    const idResult = parseId(req.params.id);
-    if (idResult.error) {
-      res.status(400).type('text/plain').send(idResult.error);
-      return;
-    }
+  const idResult = parseId(req.params.id);
+  if (idResult.error) return res.status(400).type('text/plain').send(idResult.error);
 
+  const origin = parseOriginNode(req.query.originNode || req.body?.originNode);
+  if (origin.error) return res.status(400).type('text/plain').send(origin.error);
+
+  try {
     const db = getDb(req);
     const id = idResult.value;
-    let result;
-    try {
-      result = await db.deleteSection(id);
-    } catch (err) {
-      throw new Error(`node1 delete failed: ${err.message}`);
-    }
+    const result =
+      origin.value !== null
+        ? await db.deleteSection(id, { originNode: origin.value })
+        : await db.deleteSection(id);
 
     if (result.status === 'not_found') {
-      res.status(404).type('text/plain').send(`section ${id} not found`);
-      return;
+      return res.status(404).type('text/plain').send(`section ${id} not found`);
     }
-
-    const targetNode = result.replication ? result.replication.targetNode : fragmentForId(id).id;
-    res.status(200).type('text/plain').send(formatWriteMessage('Deleted', targetNode, result.replication));
+    return sendWriteResult(res, 200, 'Deleted', id, result);
   } catch (err) {
-    next(err);
+    return handleWriteError(err, res, next, 'node1 delete failed');
   }
 }
 
@@ -287,7 +292,7 @@ function adjustEnlistment(change) {
     }
 
     const body = req.body ?? {};
-    const { isolationLevel = 'REPEATABLE READ' } = body;
+    const { isolationLevel = 'REPEATABLE READ', originNode } = body;
     if (Array.isArray(body) || !nodes.ISOLATION_LEVELS.includes(isolationLevel)) {
       return res.status(400).json({
         error: 'invalid isolation level',
@@ -295,9 +300,16 @@ function adjustEnlistment(change) {
       });
     }
 
+    const origin = parseOriginNode(originNode);
+    if (origin.error) return res.status(400).json({ error: origin.error });
+
     try {
-      const result = await getDb(req).adjustEnlistment(id.value, change, isolationLevel);
-      const response = { ...result, id: id.value, nodeId: 1, isolationLevel };
+      const db = getDb(req);
+      const result =
+        origin.value !== null
+          ? await db.adjustEnlistment(id.value, change, isolationLevel, { originNode: origin.value })
+          : await db.adjustEnlistment(id.value, change, isolationLevel);
+      const response = { ...result, id: id.value, nodeId: result.sourceNode || 1, isolationLevel };
       if (result.status === 'not_found') {
         return res.status(404).json({ ...response, error: 'section not found' });
       }
@@ -307,13 +319,101 @@ function adjustEnlistment(change) {
       }
       return res.status(200).json(response);
     } catch (err) {
+      if (err.statusCode === 400) return res.status(400).json({ error: err.message });
+      if (err.code === 'SIMULATED_CRASH_BEFORE_COMMIT') {
+        return res.status(503).json({ error: err.message, code: err.code });
+      }
       if (err.code === 'ER_LOCK_DEADLOCK' || err.code === 'ER_LOCK_WAIT_TIMEOUT') {
         return res.status(503).json({ error: 'section is busy, try again' });
       }
       console.error(err);
-      return res.status(500).json({ error: 'could not confirm the seat change, check the section count before retrying' });
+      return res
+        .status(500)
+        .json({ error: 'could not confirm the seat change, check the section count before retrying' });
     }
   };
+}
+
+async function getRecoveryState(req, res, next) {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await recovery.getRecoveryState(getDb(req)));
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function getRecoveryLogs(req, res, next) {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const filter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
+    const targetNode = req.query.targetNode ? Number(req.query.targetNode) : null;
+    const limit = req.query.limit ? Number(req.query.limit) : 200;
+    res.json(await recovery.listRecoveryLogs(getDb(req), { filter, targetNode, limit }));
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function failNode(req, res, next) {
+  const nodeResult = parseNodeId(req.params.id);
+  if (nodeResult.error) return res.status(400).json({ error: nodeResult.error });
+
+  const db = getDb(req);
+  if (typeof db.setNodeDown !== 'function') {
+    return res.status(501).json({ error: 'node failure simulation not supported by current db driver' });
+  }
+
+  try {
+    const simulation = db.setNodeDown(nodeResult.value, true);
+    return res.json({ nodeId: nodeResult.value, status: 'simulated_down', simulation });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function recoverNodeHandler(req, res, next) {
+  const nodeResult = parseNodeId(req.params.id);
+  if (nodeResult.error) return res.status(400).json({ error: nodeResult.error });
+
+  try {
+    const report = await recovery.recoverNode(getDb(req), nodeResult.value);
+    return res.status(report.ok ? 200 : report.statusCode || 503).json(report);
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function setReplicationFailureHandler(req, res, next) {
+  const body = req.body ?? {};
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return res.status(400).json({ error: 'invalid JSON' });
+  }
+
+  const db = getDb(req);
+  if (typeof db.setReplicationFailure !== 'function') {
+    return res.status(501).json({ error: 'replication failure simulation not supported by current db driver' });
+  }
+
+  try {
+    const simulation = db.setReplicationFailure({
+      toCentral: body.toCentral,
+      toFragment: body.toFragment,
+      crashBeforeCommit: body.crashBeforeCommit,
+      pauseAutoSync: body.pauseAutoSync,
+    });
+    return res.json({ simulation });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function createCheckpointHandler(req, res, next) {
+  try {
+    res.status(201).json(await recovery.createCheckpoint(getDb(req)));
+  } catch (err) {
+    next(err);
+  }
 }
 
 function methodNotAllowed(req, res) {
@@ -332,6 +432,8 @@ function handleError(err, req, res, next) {
 
 module.exports = {
   parseId,
+  parseNodeId,
+  parseOriginNode,
   parseSection,
   parseSectionFields,
   parseSectionUpdate,
@@ -344,6 +446,12 @@ module.exports = {
   updateSection,
   deleteSection,
   adjustEnlistment,
+  getRecoveryState,
+  getRecoveryLogs,
+  failNode,
+  recoverNodeHandler,
+  setReplicationFailureHandler,
+  createCheckpointHandler,
   methodNotAllowed,
   handleError,
 };

@@ -57,16 +57,35 @@ function compareSections(a, b) {
 async function readAllOnlineNodes(db) {
   const nodes = await db.pingAll();
   const centralNode = nodes.find((n) => n.id === CENTRAL);
-  let pendingCounts = null;
+  const simState =
+    typeof db.getSimulationState === 'function' ? db.getSimulationState() : null;
+  const autoSyncPaused = Boolean(simState && simState.pauseAutoSync);
+  const blockToFragment = Boolean(simState && simState.failReplication && simState.failReplication.toFragment);
+  const blockToCentral = Boolean(simState && simState.failReplication && simState.failReplication.toCentral);
 
-  if (centralNode && centralNode.online && typeof db.getPendingSyncCounts === 'function') {
+  let pendingCounts = null;
+  const anyOnline = nodes.some((n) => n.online);
+
+  if (anyOnline && typeof db.getPendingSyncCounts === 'function') {
     pendingCounts = await db.getPendingSyncCounts();
-    if (pendingCounts && typeof db.flushPendingReplication === 'function') {
+    if (pendingCounts && !autoSyncPaused && typeof db.flushPendingReplication === 'function') {
       let flushedAny = false;
-      for (const fragId of FRAGMENTS) {
-        const fragNode = nodes.find((n) => n.id === fragId);
-        if (fragNode && fragNode.online && pendingCounts[fragId] > 0) {
-          await db.flushPendingReplication(fragId);
+      if (centralNode && centralNode.online && !blockToFragment) {
+        for (const fragId of FRAGMENTS) {
+          const fragNode = nodes.find((n) => n.id === fragId);
+          const countForFrag =
+            pendingCounts.byTarget ? pendingCounts.byTarget[fragId] || 0 : pendingCounts[fragId] || 0;
+          if (fragNode && fragNode.online && countForFrag > 0) {
+            await db.flushPendingReplication(fragId);
+            flushedAny = true;
+          }
+        }
+      }
+      if (centralNode && centralNode.online && !blockToCentral) {
+        const countForCentral =
+          pendingCounts.byTarget ? pendingCounts.byTarget[CENTRAL] || 0 : pendingCounts[CENTRAL] || 0;
+        if (countForCentral > 0) {
+          await db.flushPendingReplication(CENTRAL);
           flushedAny = true;
         }
       }

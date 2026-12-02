@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { API_BASE, deleteSection, fetchDashboard } from './api';
 import EnlistmentPanel from './components/EnlistmentPanel';
+import RecoveryPanel from './components/RecoveryPanel';
 import SectionModal from './components/SectionModal';
 
 const REFRESH_MS = 15000;
@@ -98,6 +99,7 @@ export default function App() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [alert, setAlert] = useState('');
+  const [notice, setNotice] = useState('');
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
   const [modalOpen, setModalOpen] = useState(false);
@@ -179,8 +181,9 @@ export default function App() {
     if (!confirmed) return;
 
     try {
-      await deleteSection(section.id);
+      const msg = await deleteSection(section.id);
       setAlert('');
+      setNotice(msg.trim());
       await load();
     } catch (err) {
       setAlert(`Could not delete section #${section.id}: ${err.message}`);
@@ -288,6 +291,22 @@ export default function App() {
             className="rounded-[10px] border border-[#f0c1bd] bg-[#fcebea] px-4 py-3 text-sm font-medium text-[#b3261e] dark:border-[#5e2c28] dark:bg-[#2e1614] dark:text-[#ff8a80]"
           >
             {alert}
+          </div>
+        )}
+
+        {notice && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-3 rounded-[10px] border border-[#b6dcc5] bg-[#e7f4ec] px-4 py-2.5 text-sm font-medium text-[#1b7a46] dark:border-[#24513a] dark:bg-[#12281d] dark:text-[#6fd3a2]"
+          >
+            <span>{notice}</span>
+            <button
+              type="button"
+              onClick={() => setNotice('')}
+              className="cursor-pointer text-xs font-semibold underline"
+            >
+              Dismiss
+            </button>
           </div>
         )}
 
@@ -415,6 +434,11 @@ export default function App() {
             </p>
           )}
         </section>
+
+        <RecoveryPanel
+          dashboardCheckedAt={data ? data.checkedAt : null}
+          onRefresh={load}
+        />
 
         <EnlistmentPanel
           sections={sections}
@@ -656,8 +680,9 @@ export default function App() {
         open={modalOpen}
         section={editingSection}
         onClose={() => setModalOpen(false)}
-        onSaved={() => {
+        onSaved={(message) => {
           setModalOpen(false);
+          if (message) setNotice(message.trim());
           load();
         }}
       />
