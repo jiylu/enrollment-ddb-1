@@ -243,10 +243,7 @@ async function markSectionLogs(sourceNode, targetNode, sectionId, opts) {
   );
 }
 
-async function withTransaction(nodeId, fn, { isolationLevel = null } = {}) {
-  if (isolationLevel !== null && !ISOLATION_LEVELS.includes(isolationLevel)) {
-    throw new RangeError('Unsupported transaction isolation level');
-  }
+async function runTransactionOnce(nodeId, fn, isolationLevel) {
   requireNodeOnline(nodeId);
 
   const conn = await withTimeout(
@@ -288,6 +285,26 @@ async function withTransaction(nodeId, fn, { isolationLevel = null } = {}) {
   } finally {
     if (reusable) conn.release();
     else conn.destroy();
+  }
+}
+
+const MAX_DEADLOCK_RETRIES = 2;
+
+async function withTransaction(nodeId, fn, { isolationLevel = null } = {}) {
+  if (isolationLevel !== null && !ISOLATION_LEVELS.includes(isolationLevel)) {
+    throw new RangeError('Unsupported transaction isolation level');
+  }
+
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await runTransactionOnce(nodeId, fn, isolationLevel);
+    } catch (err) {
+      if (err.code === 'ER_LOCK_DEADLOCK' && attempt < MAX_DEADLOCK_RETRIES) {
+        await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
   }
 }
 
@@ -386,15 +403,15 @@ async function drainSectionOutbox(sourceNode, sectionId) {
   }
 }
 
-// Serialize flushes per (sourceNode, sectionId) so concurrent commits stay ordered.
-function flushSectionFromNode(sourceNode, sectionId) {
-  const key = `${sourceNode}:${sectionId}`;
+// Serialize replication flushes and recovery replays per sectionId so updates stay in order.
+function withSectionLock(sectionId, fn) {
+  const key = Number(sectionId);
   const prev = inflightSyncs.get(key) || Promise.resolve();
   const next = prev
     .catch(() => {})
     .then(async () => {
       try {
-        return await drainSectionOutbox(sourceNode, sectionId);
+        return await fn();
       } finally {
         if (inflightSyncs.get(key) === next) inflightSyncs.delete(key);
       }
@@ -403,17 +420,22 @@ function flushSectionFromNode(sourceNode, sectionId) {
   return next;
 }
 
+function flushSectionFromNode(sourceNode, sectionId) {
+  return withSectionLock(sectionId, () => drainSectionOutbox(sourceNode, sectionId));
+}
+
 function flushSection(sectionId) {
   return flushSectionFromNode(1, sectionId);
 }
 
-async function clearSectionOutbox(sourceNode, targetNode, sectionId) {
-  await ensureTables(sourceNode);
-  await query(
-    sourceNode,
-    `DELETE FROM \`${config.outboxTable}\` WHERE section_id = ? AND target_node = ?`,
-    [sectionId, targetNode],
+async function isLogPending(nodeId, logId) {
+  await ensureTables(nodeId);
+  const rows = await query(
+    nodeId,
+    `SELECT replication_status FROM \`${config.recoveryLogTable}\` WHERE log_id = ?`,
+    [logId],
   );
+  return rows.length > 0 && (rows[0].replication_status === 'PENDING' || rows[0].replication_status === 'FAILED');
 }
 
 async function flushPendingReplication(targetNode = null, { force = false } = {}) {
@@ -557,6 +579,15 @@ async function runLoggedWrite({ sectionId, originNode = null, isolationLevel = n
             conn,
           );
 
+          try {
+            await step.apply(conn);
+          } catch (err) {
+            if (err.code === 'ER_DUP_ENTRY' && step.operation === 'INSERT') {
+              return { commit: false, result: { written: false, result: { status: 'duplicate' } } };
+            }
+            throw err;
+          }
+
           if (crashing) {
             return { commit: true, result: { crashed: true, txId, sourceNode } };
           }
@@ -604,24 +635,11 @@ function createSection(section, { originNode = null } = {}) {
     sectionId: section.id,
     originNode,
     async work(conn) {
-      try {
-        await conn.execute(
-          `INSERT INTO \`${config.table}\` (id, course_title, section, room, schedule, enlisted, capacity)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [
-            section.id,
-            section.course_title,
-            section.section,
-            section.room,
-            section.schedule,
-            section.enlisted,
-            section.capacity,
-          ],
-        );
-      } catch (err) {
-        if (err.code === 'ER_DUP_ENTRY') return { commit: false, result: { status: 'duplicate' } };
-        throw err;
-      }
+      const [[existing]] = await conn.execute(
+        `SELECT id FROM \`${config.table}\` WHERE id = ? FOR UPDATE`,
+        [section.id],
+      );
+      if (existing) return { commit: false, result: { status: 'duplicate' } };
 
       const newRow = snapshotRow(section);
       return {
@@ -631,6 +649,21 @@ function createSection(section, { originNode = null } = {}) {
         newRow,
         outboxOp: 'upsert',
         result: { status: 'created', section: newRow },
+        async apply(c) {
+          await c.execute(
+            `INSERT INTO \`${config.table}\` (id, course_title, section, room, schedule, enlisted, capacity)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [
+              section.id,
+              section.course_title,
+              section.section,
+              section.room,
+              section.schedule,
+              section.enlisted,
+              section.capacity,
+            ],
+          );
+        },
       };
     },
   });
@@ -656,13 +689,6 @@ function updateSection(id, fields, { originNode = null } = {}) {
         };
       }
 
-      await conn.execute(
-        `UPDATE \`${config.table}\`
-         SET course_title = ?, section = ?, room = ?, schedule = ?, capacity = ?
-         WHERE id = ?`,
-        [fields.course_title, fields.section, fields.room, fields.schedule, fields.capacity, id],
-      );
-
       const newRow = snapshotRow({ id, ...fields, enlisted: currentEnlisted });
       return {
         commit: true,
@@ -671,6 +697,14 @@ function updateSection(id, fields, { originNode = null } = {}) {
         newRow,
         outboxOp: 'upsert',
         result: { status: 'updated', section: newRow },
+        async apply(c) {
+          await c.execute(
+            `UPDATE \`${config.table}\`
+             SET course_title = ?, section = ?, room = ?, schedule = ?, capacity = ?
+             WHERE id = ?`,
+            [fields.course_title, fields.section, fields.room, fields.schedule, fields.capacity, id],
+          );
+        },
       };
     },
   });
@@ -688,7 +722,6 @@ function deleteSection(id, { originNode = null } = {}) {
       );
       if (!existing) return { commit: false, result: { status: 'not_found' } };
 
-      await conn.execute(`DELETE FROM \`${config.table}\` WHERE id = ?`, [id]);
       return {
         commit: true,
         operation: 'DELETE',
@@ -696,6 +729,9 @@ function deleteSection(id, { originNode = null } = {}) {
         newRow: null,
         outboxOp: 'delete',
         result: { status: 'deleted' },
+        async apply(c) {
+          await c.execute(`DELETE FROM \`${config.table}\` WHERE id = ?`, [id]);
+        },
       };
     },
   });
@@ -724,7 +760,6 @@ function adjustEnlistment(id, change, isolationLevel, { originNode = null } = {}
         };
       }
 
-      await conn.execute(`UPDATE \`${config.table}\` SET enlisted = ? WHERE id = ?`, [nextCount, id]);
       const oldRow = snapshotRow(section);
       const newRow = { ...oldRow, enlisted: nextCount };
       return {
@@ -734,6 +769,9 @@ function adjustEnlistment(id, change, isolationLevel, { originNode = null } = {}
         newRow,
         outboxOp: 'upsert',
         result: { status: change > 0 ? 'enlisted' : 'withdrawn', enlisted: nextCount, capacity },
+        async apply(c) {
+          await c.execute(`UPDATE \`${config.table}\` SET enlisted = ? WHERE id = ?`, [nextCount, id]);
+        },
       };
     },
   });
@@ -753,10 +791,11 @@ module.exports = {
   deleteSection,
   adjustEnlistment,
   applySectionIdempotent,
+  withSectionLock,
+  isLogPending,
   flushSection,
   flushSectionFromNode,
   flushPendingReplication,
-  clearSectionOutbox,
   getPendingSyncCounts,
   appendRecoveryLog,
   readRecoveryLogs,

@@ -133,12 +133,14 @@ function summarize(byNode) {
 }
 
 async function createCheckpoint(db = defaultNodes) {
-  const statuses = await db.pingAll();
+  const { statuses, byNode } = await readOnlineLogs(db, 250);
   const onlineIds = statuses.filter((n) => n.online).map((n) => n.id);
-  const activeTxs = db.getActiveTransactions();
+  const inFlight = db.getActiveTransactions();
   const records = [];
 
   for (const nodeId of onlineIds) {
+    const uncommitted = byNode.has(nodeId) ? findUncommittedWrites(byNode.get(nodeId)).txIds : [];
+    const activeTxs = [...new Set([...inFlight, ...uncommitted])];
     try {
       const logId = await db.appendRecoveryLog(nodeId, {
         recordType: 'CHECKPOINT',
@@ -153,7 +155,7 @@ async function createCheckpoint(db = defaultNodes) {
 
   return {
     createdAt: new Date().toISOString(),
-    activeTxs,
+    activeTxs: [...new Set(records.flatMap((r) => r.activeTxs))],
     checkpointedNodes: records.map((r) => r.nodeId),
     records,
   };
@@ -242,35 +244,44 @@ async function runRedoPass(db, nodeId, entries) {
   const failed = [];
 
   for (const entry of entries) {
-    try {
-      await db.applySectionIdempotent(nodeId, {
-        op: entry.operation === 'DELETE' ? 'delete' : 'upsert',
-        sectionId: entry.sectionId,
-        row: entry.newPayload,
-      });
-      await db.updateRecoveryLogStatus(entry.sourceNode, entry.logId, {
-        replicationStatus: 'APPLIED',
-        errorMessage: null,
-        applied: true,
-      });
-      await db.clearSectionOutbox(entry.sourceNode, nodeId, entry.sectionId);
-      replayed.push({
-        logId: entry.logId,
-        sourceNode: entry.sourceNode,
-        targetNode: nodeId,
-        sectionId: entry.sectionId,
-        operation: entry.operation,
-      });
-    } catch (err) {
-      const error = err.code || err.message;
-      await db.updateRecoveryLogStatus(entry.sourceNode, entry.logId, {
-        replicationStatus: 'FAILED',
-        errorMessage: error,
-        incrementAttempts: true,
-      });
-      failed.push({ logId: entry.logId, sectionId: entry.sectionId, error });
-      break;
-    }
+    let halted = false;
+    await db.withSectionLock(entry.sectionId, async () => {
+      // Skip if a concurrent flush already applied this log while waiting for the lock.
+      if (!(await db.isLogPending(entry.sourceNode, entry.logId))) {
+        return;
+      }
+
+      try {
+        await db.applySectionIdempotent(nodeId, {
+          op: entry.operation === 'DELETE' ? 'delete' : 'upsert',
+          sectionId: entry.sectionId,
+          row: entry.newPayload,
+        });
+        await db.updateRecoveryLogStatus(entry.sourceNode, entry.logId, {
+          replicationStatus: 'APPLIED',
+          errorMessage: null,
+          applied: true,
+        });
+        replayed.push({
+          logId: entry.logId,
+          sourceNode: entry.sourceNode,
+          targetNode: nodeId,
+          sectionId: entry.sectionId,
+          operation: entry.operation,
+        });
+      } catch (err) {
+        const error = err.code || err.message;
+        await db.updateRecoveryLogStatus(entry.sourceNode, entry.logId, {
+          replicationStatus: 'FAILED',
+          errorMessage: error,
+          incrementAttempts: true,
+        });
+        failed.push({ logId: entry.logId, sectionId: entry.sectionId, error });
+        halted = true;
+      }
+    });
+
+    if (halted) break;
   }
 
   return { replayed, failed };
