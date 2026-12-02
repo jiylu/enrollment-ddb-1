@@ -63,18 +63,29 @@ export default function SectionModal({ open, section, onClose, onSaved }) {
       setError('Course title, section, room, and schedule are required.');
       return;
     }
-    if (
-      !Number.isInteger(parsedEnlisted) ||
-      parsedEnlisted < 0 ||
-      !Number.isInteger(parsedCapacity) ||
-      parsedCapacity < 0
-    ) {
-      setError('Enlisted and capacity must be non-negative integers.');
-      return;
-    }
-    if (parsedEnlisted > parsedCapacity) {
-      setError('Enlisted cannot exceed capacity.');
-      return;
+    if (isEditing) {
+      if (!Number.isInteger(parsedCapacity) || parsedCapacity < 0) {
+        setError('Capacity must be a non-negative integer.');
+        return;
+      }
+      if (parsedCapacity < section.enlisted) {
+        setError(`Capacity cannot be less than current enlisted count (${section.enlisted}).`);
+        return;
+      }
+    } else {
+      if (
+        !Number.isInteger(parsedEnlisted) ||
+        parsedEnlisted < 0 ||
+        !Number.isInteger(parsedCapacity) ||
+        parsedCapacity < 0
+      ) {
+        setError('Enlisted and capacity must be non-negative integers.');
+        return;
+      }
+      if (parsedEnlisted > parsedCapacity) {
+        setError('Enlisted cannot exceed capacity.');
+        return;
+      }
     }
 
     const payload = {
@@ -82,9 +93,12 @@ export default function SectionModal({ open, section, onClose, onSaved }) {
       section: sectionCode.trim(),
       room: room.trim(),
       schedule: schedule.trim(),
-      enlisted: parsedEnlisted,
       capacity: parsedCapacity,
     };
+    if (!isEditing) {
+      payload.id = parsedId;
+      payload.enlisted = parsedEnlisted;
+    }
 
     setSaving(true);
     setError('');
@@ -92,7 +106,6 @@ export default function SectionModal({ open, section, onClose, onSaved }) {
       if (isEditing) {
         await updateSection(section.id, payload);
       } else {
-        payload.id = parsedId;
         await createSection(payload);
       }
       onSaved();
@@ -106,7 +119,7 @@ export default function SectionModal({ open, section, onClose, onSaved }) {
   let idHint = 'IDs < 1000 replicate to Node 2; IDs >= 1000 replicate to Node 3.';
   if (isEditing) {
     const frag = section.id < 1000 ? 'Node 2' : 'Node 3';
-    idHint = `Updates Node 1 and ${frag}.`;
+    idHint = `Commits on Node 1 and syncs to ${frag} (or queues if offline).`;
   }
 
   return (
@@ -222,11 +235,17 @@ export default function SectionModal({ open, section, onClose, onSaved }) {
                 type="number"
                 min="0"
                 step="1"
-                required
+                required={!isEditing}
+                disabled={isEditing}
                 value={enlisted}
                 onChange={(e) => setEnlisted(e.target.value)}
                 className={INPUT_CLASS}
               />
+              {isEditing && (
+                <small className="text-xs font-normal text-[#55625a] dark:text-[#9aa8a0]">
+                  Managed via Enlist / Withdraw.
+                </small>
+              )}
             </label>
 
             <label className="grid gap-1 text-sm font-semibold">

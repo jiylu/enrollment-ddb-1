@@ -70,6 +70,8 @@ Base URL: `http://localhost:3001` (or `API_PORT` from `.env`)
 | `GET` | `/dashboard` | Node health, replication status, totals, and all sections with storage nodes |
 | `GET` | `/replication` | Cross-node replication status (`Node 1 ↔ Node 2`, `Node 1 ↔ Node 3`) |
 | `GET` | `/sections` | All sections with `stored_on` node IDs (falls back to Node 2 + 3 if Node 1 is down) |
-| `POST` | `/sections` | Inserts a section into Node 1 and its target fragment |
-| `PUT` | `/sections/:id` | Updates a section on Node 1 and its target fragment |
-| `DELETE` | `/sections/:id` | Deletes a section from Node 1 and its target fragment |
+| `POST` | `/sections` | Commits a new section on Node 1 and syncs to its target fragment (queues via outbox if offline) |
+| `PUT` | `/sections/:id` | Updates course metadata (`course_title`, `section`, `room`, `schedule`, `capacity`) on Node 1 without overwriting `enlisted`, and syncs to its target fragment |
+| `DELETE` | `/sections/:id` | Deletes a section on Node 1 and syncs deletion to its target fragment |
+| `POST` | `/sections/:id/enlist` | Atomically increments `enlisted` on Node 1 (`SELECT ... FOR UPDATE`), hands off to the target fragment via outbox, and reports `replication.status` (`synced` or `pending`) |
+| `POST` | `/sections/:id/withdraw` | Atomically decrements `enlisted` on Node 1 (`SELECT ... FOR UPDATE`), hands off to the target fragment via outbox, and reports `replication.status` (`synced` or `pending`) |

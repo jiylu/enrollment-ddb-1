@@ -15,3 +15,21 @@ CREATE TABLE IF NOT EXISTS course_sections (
   capacity      INT UNSIGNED  NOT NULL,
   CONSTRAINT chk_enlisted_capacity CHECK (enlisted <= capacity)
 ) ENGINE = InnoDB;
+
+-- Durable transactional outbox on Node 1 for replicating committed writes
+-- (course CRUD and seat changes) to Node 2 (id < 1000) and Node 3 (id >= 1000).
+CREATE TABLE IF NOT EXISTS replication_outbox (
+  seq           BIGINT UNSIGNED  NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  section_id    INT UNSIGNED     NOT NULL,
+  target_node   TINYINT UNSIGNED NOT NULL,
+  op            ENUM('upsert', 'delete') NOT NULL,
+  course_title  VARCHAR(150)     NULL,
+  section       VARCHAR(10)      NULL,
+  room          VARCHAR(30)      NULL,
+  schedule      VARCHAR(50)      NULL,
+  enlisted      INT UNSIGNED     NULL,
+  capacity      INT UNSIGNED     NULL,
+  created_at    TIMESTAMP        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_outbox_section (section_id, seq),
+  INDEX idx_outbox_target (target_node, seq)
+) ENGINE = InnoDB;

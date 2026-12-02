@@ -46,12 +46,26 @@ async function logNodeStatus() {
 
 if (require.main === module) {
   const app = createApp();
+  let syncInProgress = false;
+  const syncTimer = setInterval(async () => {
+    if (syncInProgress) return;
+    syncInProgress = true;
+    try {
+      await nodes.flushPendingReplication();
+    } finally {
+      syncInProgress = false;
+    }
+  }, config.syncIntervalMs);
+  syncTimer.unref();
+
   const server = app.listen(config.port, () => {
     console.log(`API listening on http://localhost:${config.port}`);
     logNodeStatus();
+    nodes.flushPendingReplication();
   });
 
   function shutdown() {
+    clearInterval(syncTimer);
     server.close(async () => {
       await nodes.closeAll();
       process.exit(0);

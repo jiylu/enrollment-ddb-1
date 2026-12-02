@@ -30,9 +30,19 @@ function nodeConfig(n) {
   };
 }
 
+const FRAGMENT_BOUNDARY = 1000;
+
+function fragmentIdFor(id) {
+  return id < FRAGMENT_BOUNDARY ? 2 : 3;
+}
+
 module.exports = {
   port: int(process.env.API_PORT, 3001),
   table,
+  outboxTable: 'replication_outbox',
   timeoutMs: int(process.env.NODE_TIMEOUT_MS, 3000),
+  syncIntervalMs: int(process.env.REPLICATION_SYNC_INTERVAL_MS, 3000),
+  fragmentBoundary: FRAGMENT_BOUNDARY,
+  fragmentIdFor,
   nodes: [nodeConfig(1), nodeConfig(2), nodeConfig(3)],
 };

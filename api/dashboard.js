@@ -1,16 +1,14 @@
+const config = require('./config');
 const defaultNodes = require('./nodes');
 
 const CENTRAL = 1;
 const FRAGMENT_A = 2;
 const FRAGMENT_B = 3;
 const FRAGMENTS = [FRAGMENT_A, FRAGMENT_B];
-const FRAGMENT_BOUNDARY = 1000;
+const FRAGMENT_BOUNDARY = config.fragmentBoundary;
 
 function fragmentIdFor(id) {
-  if (id < FRAGMENT_BOUNDARY) {
-    return FRAGMENT_A;
-  }
-  return FRAGMENT_B;
+  return config.fragmentIdFor(id);
 }
 
 function rowsEqual(a, b) {
@@ -58,6 +56,26 @@ function compareSections(a, b) {
  */
 async function readAllOnlineNodes(db) {
   const nodes = await db.pingAll();
+  const centralNode = nodes.find((n) => n.id === CENTRAL);
+  let pendingCounts = null;
+
+  if (centralNode && centralNode.online && typeof db.getPendingSyncCounts === 'function') {
+    pendingCounts = await db.getPendingSyncCounts();
+    if (pendingCounts && typeof db.flushPendingReplication === 'function') {
+      let flushedAny = false;
+      for (const fragId of FRAGMENTS) {
+        const fragNode = nodes.find((n) => n.id === fragId);
+        if (fragNode && fragNode.online && pendingCounts[fragId] > 0) {
+          await db.flushPendingReplication(fragId);
+          flushedAny = true;
+        }
+      }
+      if (flushedAny) {
+        pendingCounts = await db.getPendingSyncCounts();
+      }
+    }
+  }
+
   const onlineNodes = [];
   const pendingReads = [];
 
@@ -96,7 +114,7 @@ async function readAllOnlineNodes(db) {
     }
   }
 
-  return { nodes, rowsByNode, mapByNode };
+  return { nodes, rowsByNode, mapByNode, pendingCounts };
 }
 
 function pickPrimaryRows(rowsByNode) {
@@ -138,7 +156,7 @@ function findStoredNodes(sectionId, mapByNode) {
   return storedOn;
 }
 
-function checkFragmentReplication(fragmentId, ruleLabel, nodes, mapByNode) {
+function checkFragmentReplication(fragmentId, ruleLabel, nodes, mapByNode, pendingCounts) {
   const centralMap = mapByNode.get(CENTRAL);
   const fragmentMap = mapByNode.get(fragmentId);
 
@@ -153,6 +171,7 @@ function checkFragmentReplication(fragmentId, ruleLabel, nodes, mapByNode) {
     missingOnFragment: 0,
     missingOnCentral: 0,
     mismatched: 0,
+    pendingCount: pendingCounts ? pendingCounts[fragmentId] || 0 : 0,
     reason: null,
   };
 
@@ -201,10 +220,10 @@ function checkFragmentReplication(fragmentId, ruleLabel, nodes, mapByNode) {
   return pair;
 }
 
-function buildReplicationStatus(nodes, mapByNode) {
+function buildReplicationStatus(nodes, mapByNode, pendingCounts) {
   const pairs = [
-    checkFragmentReplication(FRAGMENT_A, `id < ${FRAGMENT_BOUNDARY}`, nodes, mapByNode),
-    checkFragmentReplication(FRAGMENT_B, `id >= ${FRAGMENT_BOUNDARY}`, nodes, mapByNode),
+    checkFragmentReplication(FRAGMENT_A, `id < ${FRAGMENT_BOUNDARY}`, nodes, mapByNode, pendingCounts),
+    checkFragmentReplication(FRAGMENT_B, `id >= ${FRAGMENT_BOUNDARY}`, nodes, mapByNode, pendingCounts),
   ];
 
   let syncedCount = 0;
@@ -238,9 +257,9 @@ function overallStatus(nodes, result) {
 
 async function getDashboard(db) {
   const activeDb = db || defaultNodes;
-  const { nodes, rowsByNode, mapByNode } = await readAllOnlineNodes(activeDb);
+  const { nodes, rowsByNode, mapByNode, pendingCounts } = await readAllOnlineNodes(activeDb);
   const result = pickPrimaryRows(rowsByNode);
-  const replication = buildReplicationStatus(nodes, mapByNode);
+  const replication = buildReplicationStatus(nodes, mapByNode, pendingCounts);
 
   const sections = [];
   let totalEnlisted = 0;
@@ -277,8 +296,8 @@ async function getDashboard(db) {
 
 async function getReplication(db) {
   const activeDb = db || defaultNodes;
-  const { nodes, mapByNode } = await readAllOnlineNodes(activeDb);
-  const replication = buildReplicationStatus(nodes, mapByNode);
+  const { nodes, mapByNode, pendingCounts } = await readAllOnlineNodes(activeDb);
+  const replication = buildReplicationStatus(nodes, mapByNode, pendingCounts);
 
   return {
     checkedAt: new Date().toISOString(),

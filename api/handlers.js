@@ -54,6 +54,36 @@ function parseSectionFields(body) {
   };
 }
 
+function parseSectionUpdate(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { error: 'invalid JSON' };
+  }
+
+  if (body.enlisted !== undefined) {
+    return { error: 'enlisted cannot be modified via PUT /sections/:id; use enlist or withdraw' };
+  }
+
+  if (!isNonNegInt(body.capacity)) {
+    return { error: 'capacity must be a non-negative integer' };
+  }
+
+  for (const field of REQUIRED_STRINGS) {
+    if (typeof body[field] !== 'string' || body[field].trim().length === 0) {
+      return { error: `${field} must be a non-empty string` };
+    }
+  }
+
+  return {
+    value: {
+      course_title: body.course_title.trim(),
+      section: body.section.trim(),
+      room: body.room.trim(),
+      schedule: body.schedule.trim(),
+      capacity: body.capacity,
+    },
+  };
+}
+
 function parseSection(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return { error: 'invalid JSON' };
@@ -139,6 +169,14 @@ async function getSections(req, res, next) {
   }
 }
 
+function formatWriteMessage(verb, targetNode, replication) {
+  const prep = verb === 'Inserted' ? 'into' : verb === 'Deleted' ? 'from' : 'on';
+  if (replication && replication.status === 'pending') {
+    return `${verb} on Node 1; Node ${targetNode} offline (sync pending)\n`;
+  }
+  return `${verb} ${prep} Node 1 and Node ${targetNode}\n`;
+}
+
 async function createSection(req, res, next) {
   try {
     const parsed = parseSection(req.body);
@@ -149,26 +187,20 @@ async function createSection(req, res, next) {
 
     const db = getDb(req);
     const section = parsed.value;
-
+    let result;
     try {
-      await db.insertSection(1, section);
+      result = await db.createSection(section);
     } catch (err) {
-      if (err.code === 'ER_DUP_ENTRY') {
-        res.status(409).type('text/plain').send(`section id ${section.id} already exists`);
-        return;
-      }
       throw new Error(`node1 insert failed: ${err.message}`);
     }
 
-    const fragment = fragmentForId(section.id);
-    // shortcut: no rollback on Node 1 if the fragment write fails; add a compensating delete or 2PC when strict atomicity is needed
-    try {
-      await db.insertSection(fragment.id, section);
-    } catch (err) {
-      throw new Error(`${fragment.name} insert failed: ${err.message}`);
+    if (result.status === 'duplicate') {
+      res.status(409).type('text/plain').send(`section id ${section.id} already exists`);
+      return;
     }
 
-    res.status(201).type('text/plain').send(`Inserted into Node 1 and ${fragment.name}\n`);
+    const targetNode = result.replication ? result.replication.targetNode : fragmentForId(section.id).id;
+    res.status(201).type('text/plain').send(formatWriteMessage('Inserted', targetNode, result.replication));
   } catch (err) {
     next(err);
   }
@@ -182,7 +214,7 @@ async function updateSection(req, res, next) {
       return;
     }
 
-    const parsed = parseSectionFields(req.body);
+    const parsed = parseSectionUpdate(req.body);
     if (parsed.error) {
       res.status(400).type('text/plain').send(parsed.error);
       return;
@@ -191,29 +223,28 @@ async function updateSection(req, res, next) {
     const db = getDb(req);
     const id = idResult.value;
     const fields = parsed.value;
-
-    let centralAffected = 0;
+    let result;
     try {
-      centralAffected = await db.updateSection(1, id, fields);
+      result = await db.updateSection(id, fields);
     } catch (err) {
       throw new Error(`node1 update failed: ${err.message}`);
     }
 
-    const fragment = fragmentForId(id);
-    let fragmentAffected = 0;
-    // shortcut: no rollback on Node 1 if the fragment update fails; add 2PC or reconciliation queue when strict atomicity is needed
-    try {
-      fragmentAffected = await db.updateSection(fragment.id, id, fields);
-    } catch (err) {
-      throw new Error(`${fragment.name} update failed: ${err.message}`);
-    }
-
-    if (centralAffected === 0 && fragmentAffected === 0) {
+    if (result.status === 'not_found') {
       res.status(404).type('text/plain').send(`section ${id} not found`);
       return;
     }
 
-    res.status(200).type('text/plain').send(`Updated on Node 1 and ${fragment.name}\n`);
+    if (result.status === 'capacity_below_enlisted') {
+      res
+        .status(409)
+        .type('text/plain')
+        .send(`capacity (${result.capacity}) cannot be less than current enlisted count (${result.enlisted})`);
+      return;
+    }
+
+    const targetNode = result.replication ? result.replication.targetNode : fragmentForId(id).id;
+    res.status(200).type('text/plain').send(formatWriteMessage('Updated', targetNode, result.replication));
   } catch (err) {
     next(err);
   }
@@ -229,29 +260,20 @@ async function deleteSection(req, res, next) {
 
     const db = getDb(req);
     const id = idResult.value;
-
-    let centralAffected = 0;
+    let result;
     try {
-      centralAffected = await db.deleteSection(1, id);
+      result = await db.deleteSection(id);
     } catch (err) {
       throw new Error(`node1 delete failed: ${err.message}`);
     }
 
-    const fragment = fragmentForId(id);
-    let fragmentAffected = 0;
-    // shortcut: no rollback on Node 1 if the fragment delete fails; add 2PC or reconciliation queue when strict atomicity is needed
-    try {
-      fragmentAffected = await db.deleteSection(fragment.id, id);
-    } catch (err) {
-      throw new Error(`${fragment.name} delete failed: ${err.message}`);
-    }
-
-    if (centralAffected === 0 && fragmentAffected === 0) {
+    if (result.status === 'not_found') {
       res.status(404).type('text/plain').send(`section ${id} not found`);
       return;
     }
 
-    res.status(200).type('text/plain').send(`Deleted from Node 1 and ${fragment.name}\n`);
+    const targetNode = result.replication ? result.replication.targetNode : fragmentForId(id).id;
+    res.status(200).type('text/plain').send(formatWriteMessage('Deleted', targetNode, result.replication));
   } catch (err) {
     next(err);
   }
@@ -312,6 +334,7 @@ module.exports = {
   parseId,
   parseSection,
   parseSectionFields,
+  parseSectionUpdate,
   fragmentForId,
   getHealth,
   getReplication,

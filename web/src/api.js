@@ -55,5 +55,11 @@ export async function changeEnlistment(id, action, isolationLevel) {
     body: JSON.stringify({ isolationLevel }),
   });
   const body = await res.json().catch(() => ({}));
-  return { ok: res.ok, code: res.status, status: body.status, error: body.error };
+  return {
+    ok: res.ok,
+    code: res.status,
+    status: body.status,
+    error: body.error,
+    replication: body.replication || null,
+  };
 }

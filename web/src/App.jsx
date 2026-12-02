@@ -61,7 +61,10 @@ function formatNodeList(ids) {
 }
 
 function formatReplicationDetail(pair) {
-  if (pair.status === 'unavailable') return pair.reason || 'Node unreachable';
+  if (pair.status === 'unavailable') {
+    const reason = pair.reason || 'Node unreachable';
+    return pair.pendingCount > 0 ? `${reason} · ${pair.pendingCount} pending sync` : reason;
+  }
   if (pair.status === 'synced') {
     return `${numberFmt.format(pair.fragmentCount)} / ${numberFmt.format(pair.centralCount)} rows match`;
   }
