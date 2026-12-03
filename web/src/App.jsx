@@ -532,7 +532,7 @@ export default function App() {
                       <strong className="mb-0.5 block font-semibold text-[#16201a] dark:text-[#e6ece8]">
                         Could not load sections
                       </strong>
-                      Check that the API server is running (npm run api), then press Refresh.
+                      Check that the API server is reachable, then press Refresh.
                     </td>
                   </tr>
                 )}

@@ -249,6 +249,15 @@ describe('Enrollment DDB API', () => {
     await nodes.closeAll();
   });
 
+  it('GET /healthz returns 200 even when all nodes are down', async () => {
+    cluster.online.set(1, false);
+    cluster.online.set(2, false);
+    cluster.online.set(3, false);
+    const res = await fetch(`${base}/healthz`);
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), 'ok');
+  });
+
   it('GET /health returns 200 when healthy and 503 when a node is down', async () => {
     const ok = await fetch(`${base}/health`);
     assert.equal(ok.status, 200);

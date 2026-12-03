@@ -1,11 +1,14 @@
 const { spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const { mkdir, open, readFile, rm, writeFile } = require('node:fs/promises');
+const { createRequire } = require('node:module');
 const net = require('node:net');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
-const { authPlugins } = require('mysql2');
-const mysql = require('mysql2/promise');
+
+const apiRequire = createRequire(path.join(__dirname, '../api/package.json'));
+const { authPlugins } = apiRequire('mysql2');
+const mysql = apiRequire('mysql2/promise');
 
 const host = '127.0.0.1';
 const user = 'enlistment_benchmark';

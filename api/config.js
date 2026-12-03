@@ -1,5 +1,9 @@
 const path = require('path');
-require('dotenv').config({ path: path.resolve(__dirname, '..', '.env') });
+const dotenv = require('dotenv');
+
+// Load api/.env first, falling back to repo-root .env for legacy local setups.
+dotenv.config({ path: path.resolve(__dirname, '.env') });
+dotenv.config({ path: path.resolve(__dirname, '..', '.env') });
 
 function int(value, fallback) {
   const n = Number.parseInt(value, 10);
@@ -37,7 +41,8 @@ function fragmentIdFor(id) {
 }
 
 module.exports = {
-  port: int(process.env.API_PORT, 3001),
+  port: int(process.env.PORT || process.env.API_PORT, 3001),
+  corsOrigin: (process.env.CORS_ORIGIN || '*').trim().replace(/\/+$/, '') || '*',
   table,
   outboxTable: 'replication_outbox',
   recoveryLogTable: 'recovery_log',

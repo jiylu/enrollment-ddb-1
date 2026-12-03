@@ -3,6 +3,9 @@ const handlers = require('./handlers');
 
 const router = express.Router();
 
+router.get('/healthz', (req, res) => {
+  res.status(200).type('text/plain').send('ok');
+});
 router.get('/health', handlers.getHealth);
 router.get('/replication', handlers.getReplication);
 router.get('/dashboard', handlers.getDashboard);

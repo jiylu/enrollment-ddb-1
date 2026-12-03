@@ -4,7 +4,7 @@ This harness compares the four transaction isolation levels through the HTTP end
 
 ## Run locally
 
-From the repository root, use Node.js with the project's dependencies installed (`npm ci` if needed) and a locally installed MySQL server binary. The harness can find a standard Windows installation or take the full executable path. It was exercised with Node.js 25.4.0 and MySQL 9.3.0 on Windows.
+From the repository root, use Node.js with the API's dependencies installed (`cd api && npm ci` if needed) and a locally installed MySQL server binary. The harness can find a standard Windows installation or take the full executable path. It was exercised with Node.js 25.4.0 and MySQL 9.3.0 on Windows.
 
 ```powershell
 node benchmark/run.js

@@ -1,8 +1,9 @@
 /* global __API_PORT__ */
+const configuredUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
 const apiPort = typeof __API_PORT__ !== 'undefined' ? __API_PORT__ : 3001;
 const host = window.location.hostname || 'localhost';
 
-export const API_BASE = window.API_BASE || `http://${host}:${apiPort}`;
+export const API_BASE = window.API_BASE || configuredUrl || `http://${host}:${apiPort}`;
 
 async function requestText(path, options = {}, fallbackPrefix = 'Request failed') {
   const res = await fetch(`${API_BASE}${path}`, options);

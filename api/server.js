@@ -9,7 +9,7 @@ function alwaysJson() {
 }
 
 function allowCors(req, res, next) {
-  res.set('Access-Control-Allow-Origin', '*');
+  res.set('Access-Control-Allow-Origin', config.corsOrigin);
   res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.set('Access-Control-Allow-Headers', 'Content-Type');
   if (req.method === 'OPTIONS') {
@@ -58,8 +58,8 @@ if (require.main === module) {
   }, config.syncIntervalMs);
   syncTimer.unref();
 
-  const server = app.listen(config.port, () => {
-    console.log(`API listening on http://localhost:${config.port}`);
+  const server = app.listen(config.port, '0.0.0.0', () => {
+    console.log(`API listening on http://0.0.0.0:${config.port}`);
     logNodeStatus();
     nodes.flushPendingReplication();
   });

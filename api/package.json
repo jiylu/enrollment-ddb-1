@@ -1,0 +1,21 @@
+{
+  "name": "enrollment-ddb-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Express API for a three-node distributed course-enlistment database",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test server.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.21.2",
+    "mysql2": "^3.11.5"
+  }
+}
