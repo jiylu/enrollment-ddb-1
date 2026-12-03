@@ -1,5 +1,8 @@
-/* global __API_PORT__ */
-const configuredUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+/* global __API_PORT__, __API_URL__ */
+const configuredUrl = (
+  import.meta.env.VITE_API_URL ||
+  (typeof __API_URL__ !== 'undefined' ? __API_URL__ : '')
+).trim().replace(/\/+$/, '');
 const apiPort = typeof __API_PORT__ !== 'undefined' ? __API_PORT__ : 3001;
 const host = window.location.hostname || 'localhost';
 

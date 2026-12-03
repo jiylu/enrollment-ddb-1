@@ -12,11 +12,13 @@ export default defineConfig(({ mode }) => {
   const env = { ...loadEnv(mode, rootEnvDir, ''), ...loadEnv(mode, __dirname, '') };
   const webPort = Number.parseInt(env.WEB_PORT || env.PORT, 10) || 3000;
   const apiPort = Number.parseInt(env.API_PORT, 10) || 3001;
+  const apiUrl = (env.VITE_API_URL || env.API_URL || '').trim().replace(/\/+$/, '');
 
   return {
     plugins: [react(), tailwindcss()],
     define: {
       __API_PORT__: JSON.stringify(apiPort),
+      __API_URL__: JSON.stringify(apiUrl),
     },
     server: {
       port: webPort,
