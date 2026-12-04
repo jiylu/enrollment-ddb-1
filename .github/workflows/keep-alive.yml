@@ -2,7 +2,9 @@ name: Keep Render API alive
 
 on:
   schedule:
-    - cron: '*/10 * * * *'
+    # Run every 5 minutes on an off-peak minute offset to avoid GitHub cron queue spikes
+    # and stay well under Render's 15-minute idle sleep threshold.
+    - cron: '3-59/5 * * * *'
   workflow_dispatch:
 
 jobs:
@@ -10,4 +12,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Ping Render API
-        run: curl -fsS --max-time 30 https://enrollment-ddb.onrender.com/healthz
+        run: curl -fsS --max-time 60 --retry 2 --retry-delay 5 https://enrollment-ddb.onrender.com/healthz
