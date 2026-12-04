@@ -1,0 +1,7 @@
+case_id,scenario,runs,passed,mean_duration_ms,replayed_per_run,undone_per_run,final_outbox,final_status
+FR-01,Fragment -> Central write failure,3,3,89.65,2,0,0,synced
+FR-02,Central node (Node 1) failure and recovery,3,3,112.08,3,0,0,synced
+FR-03,Central -> Fragment write failure,3,3,64.88,2,0,0,synced
+FR-04,Fragment node (Node 2) failure with concurrent enlistments,3,3,86.34,3,0,0,synced
+FR-05,Mid-transaction crash before commit (Undo & checkpoint),3,3,50.41,0,2,0,synced
+FR-06,Real MySQL process shutdown and restart (Node 3),3,3,6375.39,1,0,0,synced
