@@ -43,7 +43,7 @@ async function launch(binary, args, logFile) {
   return { child, exited };
 }
 
-async function startNode(binary, runtime, number, schema, processes) {
+async function startNode(binary, runtime, number, schema, processes, { lockWaitSeconds, inspectLocks }) {
   const directory = path.join(runtime, `node-${number}`);
   const datadir = path.join(directory, 'data');
   await mkdir(datadir, { recursive: true });
@@ -64,12 +64,14 @@ async function startNode(binary, runtime, number, schema, processes) {
     `CREATE USER '${user}'@'${host}' IDENTIFIED BY '${password}';`,
     `GRANT ALL PRIVILEGES ON \`enlistment\`.* TO '${user}'@'${host}';`,
     `GRANT SHUTDOWN ON *.* TO '${user}'@'${host}';`,
+    ...(inspectLocks ? [`GRANT SELECT ON performance_schema.* TO '${user}'@'${host}';`] : []),
     '',
   ].join('\n'), { flag: 'wx' });
 
   const server = await launch(binary, [
     ...baseArgs, '--console', `--port=${port}`, `--bind-address=${host}`, '--mysqlx=OFF',
     '--skip-log-bin', `--init-file=${initFile}`,
+    ...(lockWaitSeconds ? [`--innodb-lock-wait-timeout=${lockWaitSeconds}`] : []),
   ], log);
   const options = { host, port, user, password, connectTimeout: 1_000 };
   const node = { ...server, options, conn: null };
@@ -102,11 +104,11 @@ async function startNode(binary, runtime, number, schema, processes) {
   return node;
 }
 
-async function startCluster(binary, runtime, processes) {
+async function startCluster(binary, runtime, processes, options = {}) {
   const schema = await readFile(path.join(__dirname, '../db/schema.sql'), 'utf8');
   const nodes = [];
   for (let number = 1; number <= 3; number++) {
-    nodes.push(await startNode(binary, runtime, number, schema, processes));
+    nodes.push(await startNode(binary, runtime, number, schema, processes, options));
   }
   return nodes;
 }
